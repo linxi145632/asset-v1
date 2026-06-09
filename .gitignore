@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+outputs/
+projects/
+pdownload/
+vdownload/
+logs/
+test_outputs/
+config/*.json
+build/
+dist/
+release/
+*.spec
+*.novelasset.json
+测试/
