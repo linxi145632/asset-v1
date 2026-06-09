@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from typing import Literal
 
@@ -7,9 +8,12 @@ from PySide6.QtCore import QObject, QSize, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -19,6 +23,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QComboBox,
+    QScrollArea,
     QSplitter,
     QStyle,
     QTabWidget,
@@ -37,6 +42,7 @@ from app.services.model_client import GeekNowClient, GeekNowConfig, ModelClientE
 from app.services.prompt_builder import build_asset_image_prompt, build_character_image_prompt
 from app.storage.settings_store import AppSettings, load_settings, save_settings
 from app.storage.project_store import PROJECT_FILTER, load_project, save_project
+from app.version import APP_VERSION, APP_VERSION_LABEL
 
 
 AssetKind = Literal["character", "scene", "prop", "outfit"]
@@ -69,12 +75,18 @@ class GenerateWorker(QObject):
         super().__init__()
         self.config = config
         self.jobs = jobs
+        self.cancel_requested = False
+
+    def request_cancel(self) -> None:
+        self.cancel_requested = True
 
     def run(self) -> None:
         failed: list[str] = []
         client = GeekNowClient(self.config)
         total = len(self.jobs)
         for index, job in enumerate(self.jobs, start=1):
+            if self.cancel_requested:
+                break
             name = job["name"]
             self.progress.emit(index, total, job["id"], name)
             try:
@@ -124,6 +136,7 @@ class MainWindow(QMainWindow):
         self.open_project_dir_button = QPushButton("打开项目目录")
         self.open_download_dir_button = QPushButton("打开下载目录")
         self.open_log_dir_button = QPushButton("打开日志目录")
+        self.export_log_button = QPushButton("导出日志")
         self._decorate_main_buttons()
 
         for button in (
@@ -136,9 +149,13 @@ class MainWindow(QMainWindow):
             self.open_project_dir_button,
             self.open_download_dir_button,
             self.open_log_dir_button,
+            self.export_log_button,
         ):
             toolbar.addWidget(button)
         toolbar.addStretch(1)
+        self.version_label = QLabel(f"{APP_VERSION_LABEL}  {APP_VERSION}")
+        self.version_label.setObjectName("versionLabel")
+        toolbar.addWidget(self.version_label)
 
         root_layout.addLayout(toolbar)
 
@@ -170,13 +187,20 @@ class MainWindow(QMainWindow):
         self.image_size_combo = QComboBox()
         self.image_size_combo.addItems(list(RATIO_TO_SIZE.keys()))
         self.pick_output_button = QPushButton("选择目录")
+        self.apply_style_button = QPushButton("批量追加风格")
         self.generate_current_button = QPushButton("生成当前")
         self.generate_all_button = QPushButton("生成全部")
+        self.retry_failed_button = QPushButton("重试失败")
+        self.cancel_generation_button = QPushButton("停止队列")
         self.generate_current_button.setObjectName("primaryButton")
         self.generate_all_button.setObjectName("primaryButton")
+        self.cancel_generation_button.setObjectName("dangerButton")
         self._set_button_icon(self.pick_output_button, QStyle.StandardPixmap.SP_DirOpenIcon)
+        self._set_button_icon(self.apply_style_button, QStyle.StandardPixmap.SP_DialogApplyButton)
         self._set_button_icon(self.generate_current_button, QStyle.StandardPixmap.SP_MediaPlay)
         self._set_button_icon(self.generate_all_button, QStyle.StandardPixmap.SP_DialogApplyButton)
+        self._set_button_icon(self.retry_failed_button, QStyle.StandardPixmap.SP_BrowserReload)
+        self._set_button_icon(self.cancel_generation_button, QStyle.StandardPixmap.SP_MediaStop)
 
         bottom.addWidget(QLabel("风格"))
         bottom.addWidget(self.style_input, 2)
@@ -185,8 +209,11 @@ class MainWindow(QMainWindow):
         bottom.addWidget(QLabel("比例"))
         bottom.addWidget(self.image_size_combo)
         bottom.addWidget(self.pick_output_button)
+        bottom.addWidget(self.apply_style_button)
         bottom.addWidget(self.generate_current_button)
         bottom.addWidget(self.generate_all_button)
+        bottom.addWidget(self.retry_failed_button)
+        bottom.addWidget(self.cancel_generation_button)
         workspace_layout.addWidget(bottom_panel)
 
         self.main_tabs.addTab(self.workspace_tab, "工作区")
@@ -216,9 +243,13 @@ class MainWindow(QMainWindow):
         self.open_project_dir_button.clicked.connect(self.open_project_dir)
         self.open_download_dir_button.clicked.connect(self.open_download_dir)
         self.open_log_dir_button.clicked.connect(self.open_log_dir)
+        self.export_log_button.clicked.connect(self.export_logs)
         self.pick_output_button.clicked.connect(self.pick_output_dir)
+        self.apply_style_button.clicked.connect(self.apply_global_style_to_prompts)
         self.generate_current_button.clicked.connect(self.generate_current)
         self.generate_all_button.clicked.connect(self.generate_all)
+        self.retry_failed_button.clicked.connect(self.generate_failed)
+        self.cancel_generation_button.clicked.connect(self.cancel_generation)
         self.style_input.textChanged.connect(self._write_common_inputs)
         self.output_dir_input.textChanged.connect(self._write_common_inputs)
         self.image_size_combo.currentTextChanged.connect(self._write_common_inputs)
@@ -238,10 +269,20 @@ class MainWindow(QMainWindow):
 
         project_buttons = QHBoxLayout()
         self.refresh_project_list_button = QPushButton("刷新项目列表")
+        self.rename_project_button = QPushButton("重命名项目")
+        self.delete_project_button = QPushButton("删除项目")
         self.refresh_project_list_button.setObjectName("subtleButton")
+        self.rename_project_button.setObjectName("subtleButton")
+        self.delete_project_button.setObjectName("dangerButton")
         self._set_button_icon(self.refresh_project_list_button, QStyle.StandardPixmap.SP_BrowserReload)
+        self._set_button_icon(self.rename_project_button, QStyle.StandardPixmap.SP_FileDialogDetailedView)
+        self._set_button_icon(self.delete_project_button, QStyle.StandardPixmap.SP_TrashIcon)
         self.refresh_project_list_button.clicked.connect(self._refresh_project_list)
+        self.rename_project_button.clicked.connect(self.rename_current_project)
+        self.delete_project_button.clicked.connect(self.delete_current_project)
         project_buttons.addWidget(self.refresh_project_list_button)
+        project_buttons.addWidget(self.rename_project_button)
+        project_buttons.addWidget(self.delete_project_button)
         layout.addLayout(project_buttons)
 
         layout.addWidget(self._section_label("小说正文"))
@@ -301,6 +342,10 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(8)
         self.asset_tabs = QTabWidget()
+        self.asset_search_input = QLineEdit()
+        self.asset_search_input.setPlaceholderText("搜索人物、服饰、场景或道具")
+        self._install_chinese_context_menu(self.asset_search_input)
+        layout.addWidget(self.asset_search_input)
 
         self.character_list = QListWidget()
         self.scene_list = QListWidget()
@@ -331,6 +376,7 @@ class MainWindow(QMainWindow):
         self.scene_list.currentItemChanged.connect(self._select_scene_item)
         self.prop_list.currentItemChanged.connect(self._select_prop_item)
         self.asset_tabs.currentChanged.connect(lambda _: self._update_add_outfit_enabled())
+        self.asset_search_input.textChanged.connect(self._refresh_lists)
         self.add_button.clicked.connect(self.add_asset)
         self.delete_button.clicked.connect(self.delete_current)
         self.add_outfit_button.clicked.connect(self.add_outfit)
@@ -376,8 +422,14 @@ class MainWindow(QMainWindow):
         self.preview_label.setMinimumHeight(260)
         self.preview_label.setObjectName("previewLabel")
         self.open_image_dir_button = QPushButton("打开图片目录")
+        self.image_gallery_button = QPushButton("查看项目图片")
+        self.prompt_preview_button = QPushButton("预览最终提示词")
         self.open_image_dir_button.setObjectName("subtleButton")
+        self.image_gallery_button.setObjectName("subtleButton")
+        self.prompt_preview_button.setObjectName("subtleButton")
         self._set_button_icon(self.open_image_dir_button, QStyle.StandardPixmap.SP_DirOpenIcon)
+        self._set_button_icon(self.image_gallery_button, QStyle.StandardPixmap.SP_FileDialogContentsView)
+        self._set_button_icon(self.prompt_preview_button, QStyle.StandardPixmap.SP_FileDialogInfoView)
 
         self.detail_rows: dict[str, tuple[QLabel, QWidget]] = {}
 
@@ -398,6 +450,10 @@ class MainWindow(QMainWindow):
         layout.addWidget(form_widget, 1)
         layout.addWidget(self.preview_label)
         layout.addWidget(self.open_image_dir_button)
+        detail_buttons = QHBoxLayout()
+        detail_buttons.addWidget(self.image_gallery_button)
+        detail_buttons.addWidget(self.prompt_preview_button)
+        layout.addLayout(detail_buttons)
 
         for widget in (
             self.name_input,
@@ -412,6 +468,8 @@ class MainWindow(QMainWindow):
             else:
                 widget.textChanged.connect(self._write_detail_inputs)
         self.open_image_dir_button.clicked.connect(self.open_current_image_dir)
+        self.image_gallery_button.clicked.connect(self.open_image_gallery)
+        self.prompt_preview_button.clicked.connect(self.preview_final_prompt)
         self._apply_compact_detail_fields()
         return panel
 
@@ -431,6 +489,7 @@ class MainWindow(QMainWindow):
             (self.open_project_dir_button, QStyle.StandardPixmap.SP_DirIcon),
             (self.open_download_dir_button, QStyle.StandardPixmap.SP_DriveHDIcon),
             (self.open_log_dir_button, QStyle.StandardPixmap.SP_MessageBoxInformation),
+            (self.export_log_button, QStyle.StandardPixmap.SP_DialogSaveButton),
         )
         for button, icon in button_icons:
             self._set_button_icon(button, icon)
@@ -609,6 +668,10 @@ class MainWindow(QMainWindow):
             QLabel#mutedLabel {
                 color: #9ca3af;
             }
+            QLabel#versionLabel {
+                color: #8b93a3;
+                padding: 0 4px;
+            }
             QLabel#modelValue {
                 color: #dbeafe;
                 background: #17181d;
@@ -676,6 +739,19 @@ class MainWindow(QMainWindow):
         box.exec()
         return box.clickedButton() == delete_button
 
+    def _confirm_project_delete(self, path: Path) -> bool:
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("确认删除项目")
+        box.setText(f"确定删除这个项目吗？\n{path}\n\n如果项目在独立文件夹中，图片文件夹也会一起删除。")
+        delete_button = box.addButton("删除项目", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        return box.clickedButton() == delete_button
+
+    def _safe_filename(self, name: str) -> str:
+        return "".join(char if char.isalnum() or char in "-_." else "_" for char in name).strip("_")
+
     def _refresh_all(self) -> None:
         self._syncing = True
         self.novel_text.setPlainText(self.project.novel_text)
@@ -705,34 +781,66 @@ class MainWindow(QMainWindow):
     def _update_window_title(self) -> None:
         name = self.project_path.name if self.project_path else "未命名项目"
         marker = " *" if self.is_dirty else ""
-        self.setWindowTitle(f"小说资产生成器 - {name}{marker}")
+        self.setWindowTitle(f"小说资产生成器 {APP_VERSION} - {name}{marker}")
 
     def _target_snapshot(self, target: Character | Outfit | Asset) -> tuple:
         return (target.name, target.prompt)
 
     def _refresh_lists(self) -> None:
+        query = self.asset_search_input.text().strip().lower() if hasattr(self, "asset_search_input") else ""
         self.character_list.clear()
         for character in self.project.characters:
+            character_matches = self._matches_query(character.name, character.role, character.prompt, query)
+            matching_outfits = [
+                outfit
+                for outfit in character.outfits
+                if self._matches_query(character.name, outfit.name, outfit.prompt, query)
+            ]
+            if query and not character_matches and not matching_outfits:
+                continue
             item = QListWidgetItem(character.name)
             item.setData(Qt.ItemDataRole.UserRole, ("character", character.id))
             self.character_list.addItem(item)
-            for outfit in character.outfits:
-                outfit_item = QListWidgetItem(f"  服饰：{outfit.name}")
+            for outfit in (matching_outfits if query else character.outfits):
+                status = self._status_prefix(outfit.generation.status)
+                outfit_item = QListWidgetItem(f"  {status}服饰：{outfit.name}")
                 outfit_item.setData(Qt.ItemDataRole.UserRole, ("outfit", outfit.id))
                 self.character_list.addItem(outfit_item)
 
         self.scene_list.clear()
         for scene in self.project.scenes:
-            item = QListWidgetItem(scene.name)
+            if query and not self._matches_query(scene.name, scene.prompt, scene.generation.status, query):
+                continue
+            item = QListWidgetItem(f"{self._status_prefix(scene.generation.status)}{scene.name}")
             item.setData(Qt.ItemDataRole.UserRole, ("scene", scene.id))
             self.scene_list.addItem(item)
 
         self.prop_list.clear()
         for prop in self.project.props:
-            item = QListWidgetItem(prop.name)
+            if query and not self._matches_query(prop.name, prop.prompt, prop.generation.status, query):
+                continue
+            item = QListWidgetItem(f"{self._status_prefix(prop.generation.status)}{prop.name}")
             item.setData(Qt.ItemDataRole.UserRole, ("prop", prop.id))
             self.prop_list.addItem(item)
         self._update_add_outfit_enabled()
+
+    def _matches_query(self, *values: str) -> bool:
+        query = values[-1] if values else ""
+        searchable_values = values[:-1]
+        if not query:
+            return True
+        return any(query in (value or "").lower() for value in searchable_values)
+
+    def _status_prefix(self, status: str) -> str:
+        if status == "成功":
+            return "[成功] "
+        if status == "失败":
+            return "[失败] "
+        if status == "生成中":
+            return "[生成中] "
+        if status in {"等待生成", "等待重试"}:
+            return "[等待] "
+        return ""
 
     def _refresh_project_list(self) -> None:
         if not hasattr(self, "project_list"):
@@ -764,11 +872,19 @@ class MainWindow(QMainWindow):
                 display = path.name.removesuffix(".novelasset.json")
             else:
                 display = path.parent.name
+            tooltip = str(path)
+            try:
+                project = load_project(path)
+                total_assets = len(project.characters) + len(project.scenes) + len(project.props)
+                display = f"{display}  人物{len(project.characters)} / 场景{len(project.scenes)} / 道具{len(project.props)}"
+                tooltip = f"{path}\n更新时间：{project.updated_at}\n资产总数：{total_assets}"
+            except Exception:
+                display = f"{display}  读取失败"
             if current_path and path.resolve() == current_path:
                 display = f"{display}（当前）"
             item = QListWidgetItem(display)
             item.setData(Qt.ItemDataRole.UserRole, str(path))
-            item.setToolTip(str(path))
+            item.setToolTip(tooltip)
             self.project_list.addItem(item)
 
     def _write_common_inputs(self) -> None:
@@ -988,6 +1104,78 @@ class MainWindow(QMainWindow):
             return
         self._open_project_path(Path(path))
 
+    def _selected_project_path(self) -> Path | None:
+        item = self.project_list.currentItem()
+        if item:
+            path = item.data(Qt.ItemDataRole.UserRole)
+            if path:
+                return Path(path)
+        return self.project_path
+
+    def rename_current_project(self) -> None:
+        path = self._selected_project_path()
+        if path is None or not path.exists():
+            self._show_message("未选择项目", "请先在项目列表里选择要重命名的项目。", QMessageBox.Icon.Information)
+            return
+        current_name = path.parent.name if path.parent != projects_root() else path.stem.removesuffix(".novelasset")
+        new_name, ok = QInputDialog.getText(self, "重命名项目", "新的项目名称：", text=current_name)
+        new_name = new_name.strip()
+        if not ok or not new_name:
+            return
+        safe_name = self._safe_filename(new_name)
+        if not safe_name:
+            self._show_message("名称无效", "项目名称不能只包含特殊符号。", QMessageBox.Icon.Warning)
+            return
+
+        try:
+            root = projects_root().resolve()
+            if path.parent.resolve() == root:
+                new_path = path.with_name(f"{safe_name}.novelasset.json")
+                if new_path.exists():
+                    raise FileExistsError(f"目标项目已存在：{new_path}")
+                path.rename(new_path)
+            else:
+                new_folder = path.parent.with_name(safe_name)
+                if new_folder.exists():
+                    raise FileExistsError(f"目标项目文件夹已存在：{new_folder}")
+                path.parent.rename(new_folder)
+                new_path = new_folder / path.name
+        except Exception as exc:
+            self._show_message("重命名失败", str(exc), QMessageBox.Icon.Warning)
+            return
+        if self.project_path and path.resolve() == self.project_path.resolve():
+            self.project_path = new_path
+            self._update_window_title()
+        self._refresh_project_list()
+        self.status_label.setText(f"项目已重命名：{new_name}")
+
+    def delete_current_project(self) -> None:
+        path = self._selected_project_path()
+        if path is None or not path.exists():
+            self._show_message("未选择项目", "请先在项目列表里选择要删除的项目。", QMessageBox.Icon.Information)
+            return
+        if not self._confirm_project_delete(path):
+            return
+        try:
+            root = projects_root().resolve()
+            if path.parent.resolve() == root:
+                path.unlink()
+            else:
+                shutil.rmtree(path.parent)
+        except Exception as exc:
+            self._show_message("删除失败", str(exc), QMessageBox.Icon.Warning)
+            return
+        if self.project_path and path.resolve() == self.project_path.resolve():
+            self.project = Project()
+            self.project_path = None
+            self.current_kind = None
+            self.current_id = None
+            self.is_dirty = False
+            self._refresh_all()
+        else:
+            self._refresh_project_list()
+        self.status_label.setText(f"项目已删除：{path}")
+
     def _open_project_path(self, path: Path) -> None:
         try:
             self.project = load_project(path)
@@ -1047,6 +1235,37 @@ class MainWindow(QMainWindow):
         if path:
             self.output_dir_input.setText(path)
 
+    def apply_global_style_to_prompts(self) -> None:
+        self._write_common_inputs()
+        style = self.project.global_style.strip()
+        if not style:
+            self._show_message("没有风格", "请先在底部填写全局风格。", QMessageBox.Icon.Information)
+            return
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("批量追加风格")
+        box.setText("确定把当前全局风格追加到所有资产的图片提示词末尾吗？\n不会覆盖原提示词。")
+        apply_button = box.addButton("追加", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() != apply_button:
+            return
+
+        changed = 0
+        style_line = f"全局风格：{style}"
+        for character in self.project.characters:
+            for outfit in character.outfits:
+                if style_line not in outfit.prompt:
+                    outfit.prompt = f"{outfit.prompt.rstrip()}\n{style_line}".strip()
+                    changed += 1
+        for asset in [*self.project.scenes, *self.project.props]:
+            if style_line not in asset.prompt:
+                asset.prompt = f"{asset.prompt.rstrip()}\n{style_line}".strip()
+                changed += 1
+        self._mark_dirty()
+        self._load_detail()
+        self.status_label.setText(f"已追加全局风格到 {changed} 个提示词")
+
     def open_project_dir(self) -> None:
         if self.project_path:
             directory = self.project_path.parent
@@ -1058,8 +1277,87 @@ class MainWindow(QMainWindow):
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(LOG_DIR)))
 
+    def export_logs(self) -> None:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        default_path = projects_root() / "错误日志导出.zip"
+        path, _ = QFileDialog.getSaveFileName(self, "导出错误日志", str(default_path), "ZIP 压缩包 (*.zip)")
+        if not path:
+            return
+        target = Path(path)
+        if target.suffix.lower() != ".zip":
+            target = target.with_suffix(".zip")
+        try:
+            if target.exists():
+                target.unlink()
+            shutil.make_archive(str(target.with_suffix("")), "zip", LOG_DIR)
+        except Exception as exc:
+            self._show_message("导出失败", str(exc), QMessageBox.Icon.Warning)
+            return
+        self.status_label.setText(f"日志已导出：{target}")
+        self._show_message("导出完成", f"错误日志已导出到：\n{target}", QMessageBox.Icon.Information)
+
     def open_download_dir(self) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(project_download_dir(self.project_path))))
+
+    def open_image_gallery(self) -> None:
+        directory = project_download_dir(self.project_path)
+        images = sorted(directory.glob("*.png"), key=lambda item: item.stat().st_mtime, reverse=True)
+        if not images:
+            self._show_message("暂无图片", f"当前项目图片目录还没有 PNG 图片。\n{directory}", QMessageBox.Icon.Information)
+            return
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("项目图片库")
+        dialog.resize(900, 640)
+        outer = QVBoxLayout(dialog)
+        title = QLabel(f"项目图片库：{directory}")
+        title.setWordWrap(True)
+        title.setObjectName("sectionLabel")
+        outer.addWidget(title)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        grid = QGridLayout(content)
+        grid.setContentsMargins(8, 8, 8, 8)
+        grid.setSpacing(12)
+
+        for index, image in enumerate(images[:80]):
+            cell = QWidget()
+            cell_layout = QVBoxLayout(cell)
+            cell_layout.setContentsMargins(6, 6, 6, 6)
+            preview = QLabel()
+            preview.setObjectName("previewLabel")
+            preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            preview.setMinimumSize(160, 120)
+            pixmap = QPixmap(str(image))
+            if not pixmap.isNull():
+                preview.setPixmap(
+                    pixmap.scaled(
+                        180,
+                        120,
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                )
+            else:
+                preview.setText("无法预览")
+            label = QLabel(image.name)
+            label.setWordWrap(True)
+            open_button = QPushButton("打开目录")
+            open_button.setObjectName("subtleButton")
+            open_button.clicked.connect(lambda _, folder=image.parent: QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))))
+            cell_layout.addWidget(preview)
+            cell_layout.addWidget(label)
+            cell_layout.addWidget(open_button)
+            grid.addWidget(cell, index // 4, index % 4)
+
+        scroll.setWidget(content)
+        outer.addWidget(scroll, 1)
+        close_button = QPushButton("关闭")
+        close_button.clicked.connect(dialog.accept)
+        outer.addWidget(close_button)
+        dialog.exec()
 
     def add_asset(self) -> None:
         tab = self.asset_tabs.currentIndex()
@@ -1163,16 +1461,13 @@ class MainWindow(QMainWindow):
         self.progress_bar.setValue(0)
         worker = GenerateWorker(self._make_config(), [job])
         self._start_worker(worker)
+        self.cancel_generation_button.setEnabled(True)
         worker.progress.connect(self._on_generate_progress)
         worker.item_finished.connect(self._on_generate_item_finished)
         worker.finished.connect(self._on_generate_finished)
 
     def generate_all(self) -> None:
-        targets: list[Outfit | Asset] = []
-        for character in self.project.characters:
-            targets.extend(character.outfits)
-        targets.extend(self.project.scenes)
-        targets.extend(self.project.props)
+        targets = self._all_generatable_targets()
         if not targets:
             self._show_message("没有资产", "当前项目还没有可生成的资产。", QMessageBox.Icon.Information)
             return
@@ -1200,9 +1495,71 @@ class MainWindow(QMainWindow):
         self.progress_bar.setValue(0)
         worker = GenerateWorker(self._make_config(), jobs)
         self._start_worker(worker)
+        self.cancel_generation_button.setEnabled(True)
         worker.progress.connect(self._on_generate_progress)
         worker.item_finished.connect(self._on_generate_item_finished)
         worker.finished.connect(self._on_generate_finished)
+
+    def generate_failed(self) -> None:
+        targets = [target for target in self._all_generatable_targets() if target.generation.status == "失败"]
+        if not targets:
+            self._show_message("没有失败项", "当前项目没有需要重试的失败资产。", QMessageBox.Icon.Information)
+            return
+        if self._task_thread is not None:
+            self._show_message("任务进行中", "当前已有任务在运行，请稍后再试。", QMessageBox.Icon.Information)
+            return
+        jobs: list[dict[str, str]] = []
+        for target in targets:
+            name = self._display_target_name(target)
+            target.generation.status = "等待重试"
+            target.generation.error = ""
+            target.generation.updated_at = now_iso()
+            jobs.append(
+                {
+                    "id": target.id,
+                    "name": name,
+                    "prompt": self._build_current_prompt(target),
+                    "output_path": str(self._default_output_path(name)),
+                }
+            )
+        self._load_detail()
+        self._set_busy(True, f"准备重试失败资产：{len(jobs)} 项")
+        self.progress_bar.setRange(0, len(jobs))
+        self.progress_bar.setValue(0)
+        worker = GenerateWorker(self._make_config(), jobs)
+        self._start_worker(worker)
+        self.cancel_generation_button.setEnabled(True)
+        worker.progress.connect(self._on_generate_progress)
+        worker.item_finished.connect(self._on_generate_item_finished)
+        worker.finished.connect(self._on_generate_finished)
+
+    def cancel_generation(self) -> None:
+        if isinstance(self._task_worker, GenerateWorker):
+            self._task_worker.request_cancel()
+            self.status_label.setText("已请求停止队列，当前图片完成后停止")
+            self.cancel_generation_button.setEnabled(False)
+        else:
+            self._show_message("没有生成队列", "当前没有正在运行的图片生成队列。", QMessageBox.Icon.Information)
+
+    def preview_final_prompt(self) -> None:
+        target = self._find_current()
+        if target is None or isinstance(target, Character):
+            self._show_message("无法预览", "请选择服饰、场景或道具后再预览最终提示词。", QMessageBox.Icon.Information)
+            return
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle("最终提示词预览")
+        box.setText(self._build_current_prompt(target))
+        box.addButton("确定", QMessageBox.ButtonRole.AcceptRole)
+        box.exec()
+
+    def _all_generatable_targets(self) -> list[Outfit | Asset]:
+        targets: list[Outfit | Asset] = []
+        for character in self.project.characters:
+            targets.extend(character.outfits)
+        targets.extend(self.project.scenes)
+        targets.extend(self.project.props)
+        return targets
 
     def _build_current_prompt(self, target: Outfit | Asset) -> str:
         if isinstance(target, Outfit):
@@ -1315,8 +1672,14 @@ class MainWindow(QMainWindow):
             self._load_detail()
 
     def _on_generate_finished(self, failed: list[str]) -> None:
+        was_cancelled = isinstance(self._task_worker, GenerateWorker) and self._task_worker.cancel_requested
         self.progress_bar.setValue(self.progress_bar.maximum())
-        if failed:
+        if was_cancelled:
+            self._set_busy(False, "生成队列已停止")
+            self._finish_worker_thread()
+            if failed:
+                self._show_message("队列已停止", "生成队列已停止，已有失败项保留在资产状态中。", QMessageBox.Icon.Information)
+        elif failed:
             self._set_busy(False, f"生成完成，失败 {len(failed)} 项")
             self._finish_worker_thread()
             self._show_message("部分失败", "以下资产生成失败：\n" + "\n".join(failed), QMessageBox.Icon.Warning)
@@ -1331,17 +1694,22 @@ class MainWindow(QMainWindow):
             self.progress_bar.setRange(0, 1)
             self.progress_bar.setValue(0)
         self._set_generation_buttons_enabled(not busy)
+        self.cancel_generation_button.setEnabled(busy and isinstance(self._task_worker, GenerateWorker))
 
     def _set_generation_buttons_enabled(self, enabled: bool) -> None:
         self.extract_button.setEnabled(enabled)
+        self.apply_style_button.setEnabled(enabled)
         self.generate_current_button.setEnabled(enabled)
         self.generate_all_button.setEnabled(enabled)
+        self.retry_failed_button.setEnabled(enabled)
+        if hasattr(self, "cancel_generation_button") and enabled:
+            self.cancel_generation_button.setEnabled(False)
 
     def _default_output_path(self, name: str) -> Path:
         base = Path(self.project.image_output_dir.strip()) if self.project.image_output_dir.strip() else None
         if base is None:
             base = project_download_dir(self.project_path)
-        safe_name = "".join(char if char.isalnum() or char in "-_." else "_" for char in name).strip("_")
+        safe_name = self._safe_filename(name)
         return base / f"{safe_name or 'asset'}.png"
 
     def _confirm_discard_changes(self) -> bool:

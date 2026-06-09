@@ -1,0 +1,2 @@
+APP_VERSION = "2.0.0-dev"
+APP_VERSION_LABEL = "第二版开发版"

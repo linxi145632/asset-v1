@@ -13,7 +13,7 @@ New-Item -ItemType Directory -Force -Path $ReleaseDir | Out-Null
 
 $Readme = Join-Path $DistDir "README.txt"
 @(
-    "小说资产生成器",
+    "小说资产生成器 第二版开发版",
     "",
     "打开方式：",
     "双击 NovelAssetGenerator.exe",
@@ -28,6 +28,7 @@ $Readme = Join-Path $DistDir "README.txt"
     "7. 软件启动后会自动显示测试文件夹里的所有项目。",
     "8. 每个项目默认保存在测试文件夹下的独立项目目录里。",
     "9. 生成图片默认保存在当前项目的 pdownload 文件夹里。",
+    "10. 第二版支持项目重命名、删除、资产搜索、失败重试、停止队列、图片库和日志导出。",
     "",
     "说明：",
     "API Key 只保存在当前电脑的本地配置中，不会写入项目文件。"
