@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.app_paths import default_project_folder, project_download_dir, projects_root
+from app.app_paths import backup_root, default_project_folder, project_download_dir, projects_root, recycle_root
 from app.logging_config import LOG_DIR
 from app.models import Asset, Character, Outfit, Project, now_iso
 from app.services.asset_parser import characters_from_payload, props_from_payload, scenes_from_payload
@@ -153,6 +153,8 @@ class MainWindow(QMainWindow):
         self.extract_button.setObjectName("primaryButton")
         self.open_project_dir_button = QPushButton("打开项目目录")
         self.open_download_dir_button = QPushButton("打开下载目录")
+        self.backup_project_button = QPushButton("备份项目")
+        self.open_recycle_button = QPushButton("打开回收站")
         self.open_log_dir_button = QPushButton("打开日志目录")
         self.export_assets_button = QPushButton("导出资产清单")
         self.export_log_button = QPushButton("导出日志")
@@ -167,6 +169,8 @@ class MainWindow(QMainWindow):
             self.extract_button,
             self.open_project_dir_button,
             self.open_download_dir_button,
+            self.backup_project_button,
+            self.open_recycle_button,
             self.open_log_dir_button,
             self.export_assets_button,
             self.export_log_button,
@@ -262,6 +266,8 @@ class MainWindow(QMainWindow):
         self.extract_button.clicked.connect(self.extract_assets)
         self.open_project_dir_button.clicked.connect(self.open_project_dir)
         self.open_download_dir_button.clicked.connect(self.open_download_dir)
+        self.backup_project_button.clicked.connect(self.backup_current_project)
+        self.open_recycle_button.clicked.connect(self.open_recycle_dir)
         self.open_log_dir_button.clicked.connect(self.open_log_dir)
         self.export_assets_button.clicked.connect(self.export_asset_manifest)
         self.export_log_button.clicked.connect(self.export_logs)
@@ -529,6 +535,8 @@ class MainWindow(QMainWindow):
             (self.extract_button, QStyle.StandardPixmap.SP_ArrowRight),
             (self.open_project_dir_button, QStyle.StandardPixmap.SP_DirIcon),
             (self.open_download_dir_button, QStyle.StandardPixmap.SP_DriveHDIcon),
+            (self.backup_project_button, QStyle.StandardPixmap.SP_DialogSaveButton),
+            (self.open_recycle_button, QStyle.StandardPixmap.SP_TrashIcon),
             (self.open_log_dir_button, QStyle.StandardPixmap.SP_MessageBoxInformation),
             (self.export_assets_button, QStyle.StandardPixmap.SP_FileDialogContentsView),
             (self.export_log_button, QStyle.StandardPixmap.SP_DialogSaveButton),
@@ -785,8 +793,8 @@ class MainWindow(QMainWindow):
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Warning)
         box.setWindowTitle("确认删除项目")
-        box.setText(f"确定删除这个项目吗？\n{path}\n\n如果项目在独立文件夹中，图片文件夹也会一起删除。")
-        delete_button = box.addButton("删除项目", QMessageBox.ButtonRole.DestructiveRole)
+        box.setText(f"确定把这个项目移入回收站吗？\n{path}\n\n如果项目在独立文件夹中，图片文件夹也会一起移动。")
+        delete_button = box.addButton("移入回收站", QMessageBox.ButtonRole.DestructiveRole)
         box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
         box.exec()
         return box.clickedButton() == delete_button
@@ -1233,13 +1241,9 @@ class MainWindow(QMainWindow):
         if not self._confirm_project_delete(path):
             return
         try:
-            root = projects_root().resolve()
-            if path.parent.resolve() == root:
-                path.unlink()
-            else:
-                shutil.rmtree(path.parent)
+            moved_to = self._move_project_to_recycle(path)
         except Exception as exc:
-            self._show_message("删除失败", str(exc), QMessageBox.Icon.Warning)
+            self._show_message("移动到回收站失败", str(exc), QMessageBox.Icon.Warning)
             return
         if self.project_path and path.resolve() == self.project_path.resolve():
             self.project = Project()
@@ -1250,7 +1254,23 @@ class MainWindow(QMainWindow):
             self._refresh_all()
         else:
             self._refresh_project_list()
-        self.status_label.setText(f"项目已删除：{path}")
+        self.status_label.setText(f"项目已移入回收站：{moved_to}")
+
+    def _move_project_to_recycle(self, path: Path) -> Path:
+        stamp = now_iso().replace(":", "").replace("-", "").replace("T", "_")
+        root = projects_root().resolve()
+        recycle = recycle_root()
+        if path.parent.resolve() == root:
+            target = recycle / f"{path.stem}_{stamp}{path.suffix}"
+            if target.exists():
+                target = recycle / f"{path.stem}_{stamp}_{path.stat().st_size}{path.suffix}"
+            shutil.move(str(path), str(target))
+            return target
+        target_folder = recycle / f"{path.parent.name}_{stamp}"
+        if target_folder.exists():
+            target_folder = recycle / f"{path.parent.name}_{stamp}_{path.stat().st_mtime_ns}"
+        shutil.move(str(path.parent), str(target_folder))
+        return target_folder
 
     def _open_project_path(self, path: Path) -> None:
         try:
@@ -1281,6 +1301,35 @@ class MainWindow(QMainWindow):
         self._clear_dirty()
         self._refresh_project_list()
         self.status_label.setText(f"已保存项目：{self.project_path}")
+
+    def backup_current_project(self) -> None:
+        if self.project_path is None:
+            self._show_message("未保存项目", "请先保存项目，再创建备份。", QMessageBox.Icon.Information)
+            return
+        if self.is_dirty:
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Question)
+            box.setWindowTitle("保存后备份")
+            box.setText("当前项目有未保存修改。是否先保存再备份？")
+            save_button = box.addButton("保存并备份", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() != save_button:
+                return
+            self.save_project()
+            if self.is_dirty:
+                return
+        source = self.project_path.parent
+        stamp = now_iso().replace(":", "").replace("-", "").replace("T", "_")
+        zip_base = backup_root() / f"{source.name}_{stamp}"
+        try:
+            shutil.make_archive(str(zip_base), "zip", source)
+        except Exception as exc:
+            self._show_message("备份失败", str(exc), QMessageBox.Icon.Warning)
+            return
+        zip_path = zip_base.with_suffix(".zip")
+        self.status_label.setText(f"项目已备份：{zip_path}")
+        self._show_message("备份完成", f"项目备份已保存到：\n{zip_path}", QMessageBox.Icon.Information)
 
     def test_api_connection(self) -> None:
         self._write_common_inputs()
@@ -1438,6 +1487,9 @@ class MainWindow(QMainWindow):
 
     def open_download_dir(self) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(project_download_dir(self.project_path))))
+
+    def open_recycle_dir(self) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(recycle_root())))
 
     def open_image_gallery(self) -> None:
         directory = project_download_dir(self.project_path)

@@ -23,6 +23,18 @@ def projects_root() -> Path:
     return path
 
 
+def backup_root() -> Path:
+    path = app_root() / "backups"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def recycle_root() -> Path:
+    path = app_root() / "project_recycle_bin"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def default_project_folder() -> Path:
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     return projects_root() / f"项目_{timestamp}"

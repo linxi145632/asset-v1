@@ -8,6 +8,8 @@ pdownload/
 vdownload/
 logs/
 test_outputs/
+backups/
+project_recycle_bin/
 config/*.json
 build/
 dist/
