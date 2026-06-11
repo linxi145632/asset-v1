@@ -41,6 +41,18 @@ class GeekNowClient:
         if not self.config.api_key.strip():
             raise ModelClientError("请先在设置中填写 API Key。")
 
+    def test_language_model(self) -> str:
+        self.ensure_ready()
+        payload = {
+            "model": self.config.language_model,
+            "messages": [
+                {"role": "system", "content": "你是接口连通性测试助手。"},
+                {"role": "user", "content": "请只回复：OK"},
+            ],
+        }
+        data = self._post_json("/v1/chat/completions", payload)
+        return self._extract_chat_content(data).strip()
+
     def extract_assets(self, novel_text: str) -> dict[str, Any]:
         self.ensure_ready()
         if not novel_text.strip():

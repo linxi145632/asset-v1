@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import shutil
 from pathlib import Path
 from typing import Literal
@@ -99,6 +100,23 @@ class GenerateWorker(QObject):
         self.finished.emit(failed)
 
 
+class TestApiWorker(QObject):
+    finished = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, config: GeekNowConfig) -> None:
+        super().__init__()
+        self.config = config
+
+    def run(self) -> None:
+        try:
+            result = GeekNowClient(self.config).test_language_model()
+        except ModelClientError as exc:
+            self.failed.emit(str(exc))
+            return
+        self.finished.emit(result)
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -136,6 +154,7 @@ class MainWindow(QMainWindow):
         self.open_project_dir_button = QPushButton("打开项目目录")
         self.open_download_dir_button = QPushButton("打开下载目录")
         self.open_log_dir_button = QPushButton("打开日志目录")
+        self.export_assets_button = QPushButton("导出资产清单")
         self.export_log_button = QPushButton("导出日志")
         self._decorate_main_buttons()
 
@@ -149,6 +168,7 @@ class MainWindow(QMainWindow):
             self.open_project_dir_button,
             self.open_download_dir_button,
             self.open_log_dir_button,
+            self.export_assets_button,
             self.export_log_button,
         ):
             toolbar.addWidget(button)
@@ -243,6 +263,7 @@ class MainWindow(QMainWindow):
         self.open_project_dir_button.clicked.connect(self.open_project_dir)
         self.open_download_dir_button.clicked.connect(self.open_download_dir)
         self.open_log_dir_button.clicked.connect(self.open_log_dir)
+        self.export_assets_button.clicked.connect(self.export_asset_manifest)
         self.export_log_button.clicked.connect(self.export_logs)
         self.pick_output_button.clicked.connect(self.pick_output_dir)
         self.apply_style_button.clicked.connect(self.apply_global_style_to_prompts)
@@ -266,6 +287,10 @@ class MainWindow(QMainWindow):
         self.project_list.setSpacing(2)
         self.project_list.itemDoubleClicked.connect(self.open_project_from_list)
         layout.addWidget(self.project_list)
+        self.project_summary_label = QLabel("项目统计：暂无")
+        self.project_summary_label.setObjectName("mutedLabel")
+        self.project_summary_label.setWordWrap(True)
+        layout.addWidget(self.project_summary_label)
 
         project_buttons = QHBoxLayout()
         self.refresh_project_list_button = QPushButton("刷新项目列表")
@@ -323,16 +348,24 @@ class MainWindow(QMainWindow):
         self.api_note_label = QLabel("API Key 只保存在本机配置中，不会写入项目文件。")
         self.api_note_label.setObjectName("mutedLabel")
         self.api_note_label.setWordWrap(True)
+        self.test_api_button = QPushButton("测试 API 连接")
+        self.test_api_button.setObjectName("primaryButton")
+        self._set_button_icon(self.test_api_button, QStyle.StandardPixmap.SP_DialogApplyButton)
+        self.api_test_status_label = QLabel("未测试")
+        self.api_test_status_label.setObjectName("mutedLabel")
 
         form.addRow("API Key", self.api_key_input)
         form.addRow("服务地址", self.base_url_label)
         form.addRow("文本大语言模型", self.language_model_label)
         form.addRow("图片生成模型", self.image_model_label)
+        form.addRow("连接测试", self.test_api_button)
+        form.addRow("测试状态", self.api_test_status_label)
         form.addRow("", self.api_note_label)
         layout.addWidget(form_widget)
         layout.addStretch(1)
 
         self.api_key_input.textChanged.connect(self._write_common_inputs)
+        self.test_api_button.clicked.connect(self.test_api_connection)
         return panel
 
     def _build_middle_panel(self) -> QWidget:
@@ -346,6 +379,10 @@ class MainWindow(QMainWindow):
         self.asset_search_input.setPlaceholderText("搜索人物、服饰、场景或道具")
         self._install_chinese_context_menu(self.asset_search_input)
         layout.addWidget(self.asset_search_input)
+        self.asset_summary_label = QLabel("资产统计：暂无")
+        self.asset_summary_label.setObjectName("mutedLabel")
+        self.asset_summary_label.setWordWrap(True)
+        layout.addWidget(self.asset_summary_label)
 
         self.character_list = QListWidget()
         self.scene_list = QListWidget()
@@ -411,6 +448,8 @@ class MainWindow(QMainWindow):
         self.prompt_input = QTextEdit()
         self._install_chinese_context_menu(self.prompt_input)
         self.prompt_input.setMinimumHeight(120)
+        self.prompt_stats_label = QLabel("提示词：0 字")
+        self.prompt_stats_label.setObjectName("mutedLabel")
         self.generation_status = QLabel("未生成")
         self.image_path_label = QLabel("")
         self.image_path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -444,6 +483,7 @@ class MainWindow(QMainWindow):
         add_detail_row("extra", "补充信息", self.extra_input)
         add_detail_row("summary", "出场摘要", self.summary_input)
         add_detail_row("prompt", "图片提示词", self.prompt_input)
+        add_detail_row("prompt_stats", "", self.prompt_stats_label)
         add_detail_row("status", "生成状态", self.generation_status)
         add_detail_row("image_path", "图片路径", self.image_path_label)
         add_detail_row("error", "失败原因", self.error_label)
@@ -470,6 +510,7 @@ class MainWindow(QMainWindow):
         self.open_image_dir_button.clicked.connect(self.open_current_image_dir)
         self.image_gallery_button.clicked.connect(self.open_image_gallery)
         self.prompt_preview_button.clicked.connect(self.preview_final_prompt)
+        self.prompt_input.textChanged.connect(self._refresh_prompt_stats)
         self._apply_compact_detail_fields()
         return panel
 
@@ -489,6 +530,7 @@ class MainWindow(QMainWindow):
             (self.open_project_dir_button, QStyle.StandardPixmap.SP_DirIcon),
             (self.open_download_dir_button, QStyle.StandardPixmap.SP_DriveHDIcon),
             (self.open_log_dir_button, QStyle.StandardPixmap.SP_MessageBoxInformation),
+            (self.export_assets_button, QStyle.StandardPixmap.SP_FileDialogContentsView),
             (self.export_log_button, QStyle.StandardPixmap.SP_DialogSaveButton),
         )
         for button, icon in button_icons:
@@ -689,7 +731,7 @@ class MainWindow(QMainWindow):
         )
 
     def _apply_compact_detail_fields(self) -> None:
-        visible_keys = {"name", "prompt", "status", "image_path", "error"}
+        visible_keys = {"name", "prompt", "prompt_stats", "status", "image_path", "error"}
         for key, (label, widget) in self.detail_rows.items():
             visible = key in visible_keys
             label.setVisible(visible)
@@ -767,6 +809,7 @@ class MainWindow(QMainWindow):
         self._refresh_project_list()
         self._refresh_lists()
         self._clear_detail()
+        self._refresh_project_summary()
         self._update_window_title()
 
     def _mark_dirty(self) -> None:
@@ -823,6 +866,36 @@ class MainWindow(QMainWindow):
             item.setData(Qt.ItemDataRole.UserRole, ("prop", prop.id))
             self.prop_list.addItem(item)
         self._update_add_outfit_enabled()
+        self._refresh_asset_summary()
+
+    def _refresh_project_summary(self) -> None:
+        if not hasattr(self, "project_summary_label"):
+            return
+        novel_count = len(self.project.novel_text)
+        targets = self._all_generatable_targets()
+        success = sum(1 for target in targets if target.generation.status == "成功")
+        failed = sum(1 for target in targets if target.generation.status == "失败")
+        self.project_summary_label.setText(
+            f"项目统计：正文 {novel_count} 字；人物 {len(self.project.characters)}；"
+            f"场景 {len(self.project.scenes)}；道具 {len(self.project.props)}；"
+            f"可生成 {len(targets)}；成功 {success}；失败 {failed}"
+        )
+
+    def _refresh_asset_summary(self) -> None:
+        if not hasattr(self, "asset_summary_label"):
+            return
+        query = self.asset_search_input.text().strip() if hasattr(self, "asset_search_input") else ""
+        self.asset_summary_label.setText(
+            f"资产统计：人物列表 {self.character_list.count()} 项；"
+            f"场景 {self.scene_list.count()} 项；道具 {self.prop_list.count()} 项"
+            + (f"；当前搜索：{query}" if query else "")
+        )
+
+    def _refresh_prompt_stats(self) -> None:
+        if not hasattr(self, "prompt_stats_label"):
+            return
+        text = self.prompt_input.toPlainText()
+        self.prompt_stats_label.setText(f"提示词：{len(text)} 字")
 
     def _matches_query(self, *values: str) -> bool:
         query = values[-1] if values else ""
@@ -908,6 +981,7 @@ class MainWindow(QMainWindow):
         )
         if old_values != new_values:
             self._mark_dirty()
+        self._refresh_project_summary()
 
     def _write_detail_inputs(self) -> None:
         if self._syncing or not self.current_kind or not self.current_id:
@@ -922,6 +996,7 @@ class MainWindow(QMainWindow):
         if before != self._target_snapshot(target):
             self._mark_dirty()
         self._refresh_current_list_label()
+        self._refresh_prompt_stats()
 
     def _select_character_item(self, current: QListWidgetItem | None) -> None:
         if current is None:
@@ -1000,6 +1075,7 @@ class MainWindow(QMainWindow):
         self.error_label.clear()
         self.preview_label.setText("暂无图片")
         self.preview_label.setPixmap(QPixmap())
+        self._refresh_prompt_stats()
         self._syncing = False
 
     def _refresh_preview(self, image_path: str) -> None:
@@ -1206,6 +1282,30 @@ class MainWindow(QMainWindow):
         self._refresh_project_list()
         self.status_label.setText(f"已保存项目：{self.project_path}")
 
+    def test_api_connection(self) -> None:
+        self._write_common_inputs()
+        if self._task_thread is not None:
+            self._show_message("任务进行中", "当前已有任务在运行，请稍后再试。", QMessageBox.Icon.Information)
+            return
+        self.api_test_status_label.setText("正在测试...")
+        self._set_busy(True, "正在测试 API 连接...")
+        self.progress_bar.setRange(0, 0)
+        worker = TestApiWorker(self._make_config())
+        self._start_worker(worker)
+        worker.finished.connect(self._on_api_test_finished)
+        worker.failed.connect(self._on_api_test_failed)
+
+    def _on_api_test_finished(self, result: str) -> None:
+        self.api_test_status_label.setText(f"连接成功：{result or 'OK'}")
+        self._set_busy(False, "API 连接测试成功")
+        self._finish_worker_thread()
+
+    def _on_api_test_failed(self, message: str) -> None:
+        self.api_test_status_label.setText("连接失败")
+        self._set_busy(False, "API 连接测试失败")
+        self._finish_worker_thread()
+        self._show_message("API 测试失败", message, QMessageBox.Icon.Warning)
+
     def import_txt(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "导入 TXT", "", "文本文件 (*.txt);;所有文件 (*.*)")
         if not path:
@@ -1276,6 +1376,46 @@ class MainWindow(QMainWindow):
     def open_log_dir(self) -> None:
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(LOG_DIR)))
+
+    def export_asset_manifest(self) -> None:
+        default_path = (self.project_path.parent if self.project_path else projects_root()) / "资产清单.csv"
+        path, _ = QFileDialog.getSaveFileName(self, "导出资产清单", str(default_path), "CSV 文件 (*.csv)")
+        if not path:
+            return
+        target = Path(path)
+        if target.suffix.lower() != ".csv":
+            target = target.with_suffix(".csv")
+        try:
+            with target.open("w", encoding="utf-8-sig", newline="") as file:
+                writer = csv.writer(file)
+                writer.writerow(["分类", "名称", "所属人物", "生成状态", "图片路径", "失败原因", "图片提示词"])
+                for character in self.project.characters:
+                    writer.writerow(["人物", character.name, "", "不直接生成", "", "", character.prompt])
+                    for outfit in character.outfits:
+                        writer.writerow(
+                            [
+                                "人物服饰",
+                                outfit.name,
+                                character.name,
+                                outfit.generation.status,
+                                outfit.generation.image_path,
+                                outfit.generation.error,
+                                outfit.prompt,
+                            ]
+                        )
+                for scene in self.project.scenes:
+                    writer.writerow(
+                        ["场景", scene.name, "", scene.generation.status, scene.generation.image_path, scene.generation.error, scene.prompt]
+                    )
+                for prop in self.project.props:
+                    writer.writerow(
+                        ["道具", prop.name, "", prop.generation.status, prop.generation.image_path, prop.generation.error, prop.prompt]
+                    )
+        except Exception as exc:
+            self._show_message("导出失败", str(exc), QMessageBox.Icon.Warning)
+            return
+        self.status_label.setText(f"资产清单已导出：{target}")
+        self._show_message("导出完成", f"资产清单已导出到：\n{target}", QMessageBox.Icon.Information)
 
     def export_logs(self) -> None:
         LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -1418,6 +1558,7 @@ class MainWindow(QMainWindow):
         self.current_kind = None
         self.current_id = None
         self._refresh_lists()
+        self._refresh_project_summary()
         self._clear_detail()
         self._mark_dirty()
 
@@ -1668,6 +1809,8 @@ class MainWindow(QMainWindow):
         target.generation.updated_at = now_iso()
         self._mark_dirty()
         self.progress_bar.setValue(min(self.progress_bar.maximum(), self.progress_bar.value() + 1))
+        self._refresh_lists()
+        self._refresh_project_summary()
         if target.id == self.current_id:
             self._load_detail()
 
@@ -1702,6 +1845,8 @@ class MainWindow(QMainWindow):
         self.generate_current_button.setEnabled(enabled)
         self.generate_all_button.setEnabled(enabled)
         self.retry_failed_button.setEnabled(enabled)
+        if hasattr(self, "test_api_button"):
+            self.test_api_button.setEnabled(enabled)
         if hasattr(self, "cancel_generation_button") and enabled:
             self.cancel_generation_button.setEnabled(False)
 
