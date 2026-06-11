@@ -134,6 +134,8 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._apply_dark_theme()
         self._refresh_all()
+        self.resize(1320, 820)
+        self.setMinimumSize(1100, 720)
 
     def _build_ui(self) -> None:
         root = QWidget()
@@ -142,8 +144,15 @@ class MainWindow(QMainWindow):
         root_layout.setContentsMargins(14, 14, 14, 12)
         root_layout.setSpacing(12)
 
-        toolbar = QHBoxLayout()
-        toolbar.setSpacing(8)
+        toolbar_panel = QWidget()
+        toolbar_panel.setObjectName("toolbarPanel")
+        toolbar_layout = QVBoxLayout(toolbar_panel)
+        toolbar_layout.setContentsMargins(12, 10, 12, 10)
+        toolbar_layout.setSpacing(8)
+        primary_toolbar = QHBoxLayout()
+        primary_toolbar.setSpacing(8)
+        utility_toolbar = QHBoxLayout()
+        utility_toolbar.setSpacing(8)
         self.new_button = QPushButton("新建项目")
         self.open_button = QPushButton("打开项目")
         self.save_button = QPushButton("保存项目")
@@ -158,6 +167,16 @@ class MainWindow(QMainWindow):
         self.open_log_dir_button = QPushButton("打开日志目录")
         self.export_assets_button = QPushButton("导出资产清单")
         self.export_log_button = QPushButton("导出日志")
+        for button in (
+            self.open_project_dir_button,
+            self.open_download_dir_button,
+            self.backup_project_button,
+            self.open_recycle_button,
+            self.open_log_dir_button,
+            self.export_assets_button,
+            self.export_log_button,
+        ):
+            button.setObjectName("subtleButton")
         self._decorate_main_buttons()
 
         for button in (
@@ -167,6 +186,14 @@ class MainWindow(QMainWindow):
             self.import_txt_button,
             self.import_docx_button,
             self.extract_button,
+        ):
+            primary_toolbar.addWidget(button)
+        primary_toolbar.addStretch(1)
+        self.version_label = QLabel(f"{APP_VERSION_LABEL}  {APP_VERSION}")
+        self.version_label.setObjectName("versionLabel")
+        primary_toolbar.addWidget(self.version_label)
+
+        for button in (
             self.open_project_dir_button,
             self.open_download_dir_button,
             self.backup_project_button,
@@ -175,13 +202,12 @@ class MainWindow(QMainWindow):
             self.export_assets_button,
             self.export_log_button,
         ):
-            toolbar.addWidget(button)
-        toolbar.addStretch(1)
-        self.version_label = QLabel(f"{APP_VERSION_LABEL}  {APP_VERSION}")
-        self.version_label.setObjectName("versionLabel")
-        toolbar.addWidget(self.version_label)
+            utility_toolbar.addWidget(button)
+        utility_toolbar.addStretch(1)
+        toolbar_layout.addLayout(primary_toolbar)
+        toolbar_layout.addLayout(utility_toolbar)
 
-        root_layout.addLayout(toolbar)
+        root_layout.addWidget(toolbar_panel)
 
         self.main_tabs = QTabWidget()
         self.workspace_tab = QWidget()
@@ -199,9 +225,13 @@ class MainWindow(QMainWindow):
 
         bottom_panel = QWidget()
         bottom_panel.setObjectName("controlBar")
-        bottom = QHBoxLayout(bottom_panel)
-        bottom.setContentsMargins(10, 10, 10, 10)
-        bottom.setSpacing(8)
+        bottom_layout = QVBoxLayout(bottom_panel)
+        bottom_layout.setContentsMargins(12, 10, 12, 10)
+        bottom_layout.setSpacing(8)
+        bottom_inputs = QHBoxLayout()
+        bottom_inputs.setSpacing(8)
+        bottom_actions = QHBoxLayout()
+        bottom_actions.setSpacing(8)
         self.style_input = QLineEdit()
         self.style_input.setPlaceholderText("全局风格，例如：写实电影概念设计，黑色服装，高级质感")
         self._install_chinese_context_menu(self.style_input)
@@ -226,18 +256,21 @@ class MainWindow(QMainWindow):
         self._set_button_icon(self.retry_failed_button, QStyle.StandardPixmap.SP_BrowserReload)
         self._set_button_icon(self.cancel_generation_button, QStyle.StandardPixmap.SP_MediaStop)
 
-        bottom.addWidget(QLabel("风格"))
-        bottom.addWidget(self.style_input, 2)
-        bottom.addWidget(QLabel("输出"))
-        bottom.addWidget(self.output_dir_input, 2)
-        bottom.addWidget(QLabel("比例"))
-        bottom.addWidget(self.image_size_combo)
-        bottom.addWidget(self.pick_output_button)
-        bottom.addWidget(self.apply_style_button)
-        bottom.addWidget(self.generate_current_button)
-        bottom.addWidget(self.generate_all_button)
-        bottom.addWidget(self.retry_failed_button)
-        bottom.addWidget(self.cancel_generation_button)
+        bottom_inputs.addWidget(QLabel("风格"))
+        bottom_inputs.addWidget(self.style_input, 3)
+        bottom_inputs.addWidget(QLabel("输出"))
+        bottom_inputs.addWidget(self.output_dir_input, 2)
+        bottom_inputs.addWidget(QLabel("比例"))
+        bottom_inputs.addWidget(self.image_size_combo)
+        bottom_inputs.addWidget(self.pick_output_button)
+        bottom_actions.addStretch(1)
+        bottom_actions.addWidget(self.apply_style_button)
+        bottom_actions.addWidget(self.generate_current_button)
+        bottom_actions.addWidget(self.generate_all_button)
+        bottom_actions.addWidget(self.retry_failed_button)
+        bottom_actions.addWidget(self.cancel_generation_button)
+        bottom_layout.addLayout(bottom_inputs)
+        bottom_layout.addLayout(bottom_actions)
         workspace_layout.addWidget(bottom_panel)
 
         self.main_tabs.addTab(self.workspace_tab, "工作区")
@@ -553,102 +586,102 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(
             """
             QMainWindow, QWidget {
-                background: #08090b;
-                color: #f4f4f5;
+                background: #0a0c10;
+                color: #f4f6f8;
                 font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI";
                 font-size: 14px;
             }
             QWidget#appRoot {
-                background: #08090b;
+                background: #0a0c10;
             }
-            QWidget#surfacePanel, QWidget#controlBar, QWidget#settingsCard {
-                background: #101115;
-                border: 1px solid #252730;
-                border-radius: 8px;
+            QWidget#toolbarPanel, QWidget#surfacePanel, QWidget#controlBar, QWidget#settingsCard {
+                background: #12161d;
+                border: 1px solid #2b3340;
+                border-radius: 10px;
             }
             QSplitter::handle {
-                background: #08090b;
-                width: 8px;
+                background: #0a0c10;
+                width: 10px;
             }
             QLabel {
                 background: transparent;
             }
             QLabel#sectionLabel {
-                color: #fafafa;
-                font-size: 14px;
+                color: #f8fafc;
+                font-size: 15px;
                 font-weight: 700;
-                padding: 1px 0 4px 0;
+                padding: 2px 0 6px 0;
             }
             QTextEdit, QLineEdit, QListWidget {
-                background: #17181d;
-                color: #f7f7f8;
-                border: 1px solid #30323b;
-                border-radius: 6px;
-                padding: 7px;
-                selection-background-color: #2563eb;
+                background: #0f131a;
+                color: #f7f9fb;
+                border: 1px solid #2f3846;
+                border-radius: 8px;
+                padding: 8px;
+                selection-background-color: #2f6df6;
             }
             QTextEdit:hover, QLineEdit:hover, QListWidget:hover, QComboBox:hover {
-                border-color: #414552;
+                border-color: #4b5a6d;
             }
             QTextEdit:focus, QLineEdit:focus, QListWidget:focus, QComboBox:focus {
-                border: 1px solid #4f8cff;
+                border: 1px solid #5b92ff;
             }
             QListWidget::item {
-                padding: 7px 8px;
-                border-radius: 5px;
-                margin: 1px 0;
+                padding: 8px 9px;
+                border-radius: 7px;
+                margin: 2px 0;
             }
             QListWidget::item:hover {
-                background: #22242b;
+                background: #1d2632;
             }
             QListWidget::item:selected {
-                background: #2563eb;
+                background: #285fd6;
                 color: #ffffff;
             }
             QPushButton {
-                background: #1b1d23;
-                border: 1px solid #363945;
-                border-radius: 6px;
-                padding: 7px 12px;
+                background: #18202a;
+                border: 1px solid #344153;
+                border-radius: 8px;
+                padding: 8px 13px;
                 color: #f5f5f5;
             }
             QPushButton:hover {
-                background: #242731;
-                border-color: #5a6272;
+                background: #202b38;
+                border-color: #607083;
             }
             QPushButton:pressed {
-                background: #15171c;
-                border-color: #6b7280;
+                background: #111821;
+                border-color: #7b8794;
             }
             QPushButton#primaryButton {
-                background: #2563eb;
-                border-color: #4f8cff;
+                background: #2f6df6;
+                border-color: #73a2ff;
                 color: #ffffff;
                 font-weight: 600;
             }
             QPushButton#primaryButton:hover {
-                background: #2f72ff;
+                background: #3b7cff;
             }
             QPushButton#primaryButton:pressed {
-                background: #1d4ed8;
+                background: #2458c7;
             }
             QPushButton#dangerButton {
-                background: #24181b;
-                border-color: #513039;
-                color: #ffd7de;
+                background: #2a171c;
+                border-color: #6f3745;
+                color: #ffd9df;
             }
             QPushButton#dangerButton:hover {
-                background: #341f25;
-                border-color: #8a3d4b;
+                background: #3b2028;
+                border-color: #a84b5d;
             }
             QPushButton#subtleButton {
-                background: #15171c;
-                border-color: #2b2e37;
-                color: #d4d4d8;
+                background: #111720;
+                border-color: #2c3542;
+                color: #d7dde6;
             }
             QPushButton#subtleButton:hover {
-                background: #20232a;
-                border-color: #454b57;
+                background: #1a2430;
+                border-color: #4b596a;
             }
             QPushButton:disabled {
                 color: #6b7280;
@@ -656,11 +689,11 @@ class MainWindow(QMainWindow):
                 border-color: #24262d;
             }
             QComboBox {
-                background: #17181d;
-                color: #f7f7f8;
-                border: 1px solid #30323b;
-                border-radius: 6px;
-                padding: 7px 28px 7px 8px;
+                background: #0f131a;
+                color: #f7f9fb;
+                border: 1px solid #2f3846;
+                border-radius: 8px;
+                padding: 8px 28px 8px 8px;
                 min-height: 18px;
             }
             QComboBox::drop-down {
@@ -668,47 +701,50 @@ class MainWindow(QMainWindow):
                 width: 24px;
             }
             QComboBox QAbstractItemView {
-                background: #17181d;
+                background: #111720;
                 color: #f7f7f8;
-                border: 1px solid #30323b;
-                selection-background-color: #2563eb;
+                border: 1px solid #2f3846;
+                selection-background-color: #2f6df6;
             }
             QTabWidget::pane {
                 border: 0;
                 margin-top: 8px;
             }
             QTabBar::tab {
-                background: #111217;
-                color: #c6c8d0;
-                padding: 8px 18px;
-                border: 1px solid #262933;
-                border-top-left-radius: 6px;
-                border-top-right-radius: 6px;
-                margin-right: 4px;
+                background: #10151d;
+                color: #b9c2d0;
+                padding: 9px 20px;
+                border: 1px solid #2b3340;
+                border-radius: 8px;
+                margin-right: 6px;
             }
             QTabBar::tab:hover {
-                background: #1a1c23;
+                background: #1a2430;
                 color: #ffffff;
             }
             QTabBar::tab:selected {
-                background: #2563eb;
+                background: #2f6df6;
                 color: #ffffff;
-                border-color: #4f8cff;
+                border-color: #73a2ff;
             }
             QProgressBar {
-                background: #15171c;
-                border: 1px solid #30323b;
-                border-radius: 6px;
+                background: #0f131a;
+                border: 1px solid #2f3846;
+                border-radius: 8px;
                 text-align: center;
                 min-height: 18px;
                 color: #e5e7eb;
             }
             QProgressBar::chunk {
-                background: #16a34a;
-                border-radius: 5px;
+                background: #17b26a;
+                border-radius: 7px;
             }
             QLabel#statusLabel {
                 color: #9ca3af;
+                background: #0f131a;
+                border: 1px solid #242c37;
+                border-radius: 8px;
+                padding: 6px 10px;
             }
             QLabel#sectionTitle {
                 font-size: 20px;
@@ -716,24 +752,61 @@ class MainWindow(QMainWindow):
                 color: #ffffff;
             }
             QLabel#mutedLabel {
-                color: #9ca3af;
+                color: #9aa7b7;
             }
             QLabel#versionLabel {
-                color: #8b93a3;
-                padding: 0 4px;
+                color: #93a4b8;
+                background: #0f131a;
+                border: 1px solid #2b3340;
+                border-radius: 8px;
+                padding: 7px 10px;
             }
             QLabel#modelValue {
                 color: #dbeafe;
-                background: #17181d;
-                border: 1px solid #30323b;
-                border-radius: 6px;
-                padding: 7px 9px;
+                background: #0f131a;
+                border: 1px solid #2f3846;
+                border-radius: 8px;
+                padding: 8px 10px;
             }
             QLabel#previewLabel {
-                background: #0b0c10;
-                border: 1px solid #30323b;
-                border-radius: 8px;
-                color: #71717a;
+                background: #080b0f;
+                border: 1px solid #2f3846;
+                border-radius: 10px;
+                color: #7f8a99;
+            }
+            QScrollBar:vertical {
+                background: #0f131a;
+                width: 12px;
+                margin: 2px;
+                border-radius: 6px;
+            }
+            QScrollBar::handle:vertical {
+                background: #334155;
+                min-height: 32px;
+                border-radius: 6px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: #475569;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0;
+            }
+            QScrollBar:horizontal {
+                background: #0f131a;
+                height: 12px;
+                margin: 2px;
+                border-radius: 6px;
+            }
+            QScrollBar::handle:horizontal {
+                background: #334155;
+                min-width: 32px;
+                border-radius: 6px;
+            }
+            QScrollBar::handle:horizontal:hover {
+                background: #475569;
+            }
+            QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+                width: 0;
             }
             """
         )
